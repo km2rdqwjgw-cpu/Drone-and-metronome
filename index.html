@@ -95,11 +95,11 @@ function startDrone() {
   if (drone.midi === null) selectNote(57);
   if (audioCtx.state === "suspended") audioCtx.resume();
   drone.osc = audioCtx.createOscillator();
-  drone.osc.type = "sawtooth";
+  drone.osc.type = "triangle";
   drone.osc.frequency.value = midiToFreq(drone.midi);
   const filter = audioCtx.createBiquadFilter();
   filter.type = "lowpass";
-  filter.frequency.value = 1200;
+  filter.frequency.value = 700;
   drone.gain = audioCtx.createGain();
   drone.gain.gain.value = Number(droneVolume.value) / 100 * 0.25;
   drone.osc.connect(filter); filter.connect(drone.gain); drone.gain.connect(audioCtx.destination);
