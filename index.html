@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Drönare & Metronom</title>
+  <style>
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: #14161a; color: #e8e9eb; min-height: 100vh; }
+.app { max-width: 720px; margin: 0 auto; padding: 2rem 1rem 4rem; }
+h1 { font-size: 1.8rem; margin-bottom: 1.5rem; }
+.panel { background: #1e2127; border: 1px solid #2c3038; border-radius: 12px; padding: 1.25rem 1.5rem 1.5rem; margin-bottom: 1.5rem; }
+.panel h2 { margin-top: 0; font-size: 1.2rem; }
+.hint { color: #9aa0aa; font-size: 0.9rem; margin-top: -0.4rem; }
+.note-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(56px, 1fr)); gap: 6px; margin-bottom: 1rem; }
+.note-btn { background: #2a2e36; color: #e8e9eb; border: 1px solid #3a3f49; border-radius: 8px; padding: 0.45rem 0.2rem; font-size: 0.85rem; cursor: pointer; }
+.note-btn.selected { background: #3d6fd1; border-color: #5b8bef; }
+.note-btn.playing { background: #2f8f5b; border-color: #43b878; }
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; }
+.btn { border: none; border-radius: 8px; padding: 0.6rem 1.2rem; font-size: 1rem; cursor: pointer; }
+.btn-primary { background: #3d6fd1; color: #fff; }
+.btn-primary.active { background: #b03a3a; }
+.slider-label { display: flex; align-items: center; gap: 0.5rem; font-size: 0.9rem; color: #9aa0aa; }
+.status { margin: 0.9rem 0 0; font-size: 0.9rem; color: #9aa0aa; }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <h1>Drönare &amp; Metronom</h1>
+    <section class="panel">
+      <h2>Drönare</h2>
+      <p class="hint">Välj en ton (alla toner på en gitarr, E2–E6).</p>
+      <div id="note-grid" class="note-grid"></div>
+      <div class="controls">
+        <button id="drone-toggle" class="btn btn-primary">Starta drönare</button>
+        <label class="slider-label">Volym <input id="drone-volume" type="range" min="0" max="100" value="40"></label>
+      </div>
+      <p id="drone-status" class="status">Ingen ton vald</p>
+    </section>
+    <section class="panel">
+      <h2>Metronom</h2>
+      <div class="controls">
+        <button id="metro-toggle" class="btn btn-primary">Starta metronom</button>
+        <label class="slider-label">BPM <input id="bpm" type="range" min="40" max="240" value="120"> <span id="bpm-value">120</span></label>
+        <label class="slider-label">Taktart
+          <select id="beats-per-bar">
+            <option value="2">2/4</option>
+            <option value="3">3/4</option>
+            <option value="4" selected>4/4</option>
+            <option value="6">6/8</option>
+          </select>
+        </label>
+      </div>
+      <p class="status">Metronomen är avstängd</p>
+    </section>
+  </main>
+  <script>
+const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+const GUITAR_LOWEST_MIDI = 40, GUITAR_HIGHEST_MIDI = 88;
+const midiToFreq = (m) => 440 * Math.pow(2, (m - 69) / 12);
+const midiToName = (m) => NOTE_NAMES[m % 12] + (Math.floor(m / 12) - 1);
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+const drone = { osc: null, gain: null, midi: null, playing: false };
+const metronome = { playing: false, bpm: 120, beatsPerBar: 4, currentBeat: 0, nextTime: 0, timer: null };
+const noteGrid = document.getElementById("note-grid");
+const droneToggle = document.getElementById("drone-toggle");
+const droneVolume = document.getElementById("drone-volume");
+const droneStatus = document.getElementById("drone-status");
+const metroToggle = document.getElementById("metro-toggle");
+const bpmSlider = document.getElementById("bpm");
+const bpmValue = document.getElementById("bpm-value");
+const beatsPerBarSelect = document.getElementById("beats-per-bar");
+
+function buildNoteGrid() {
+  for (let m = GUITAR_LOWEST_MIDI; m <= GUITAR_HIGHEST_MIDI; m++) {
+    const b = document.createElement("button");
+    b.className = "note-btn";
+    b.textContent = midiToName(m);
+    b.dataset.midi = m;
+    b.addEventListener("click", () => selectNote(m));
+    noteGrid.appendChild(b);
+  }
+}
+function selectNote(m) {
+  drone.midi = m;
+  document.querySelectorAll(".note-btn").forEach((b) => b.classList.toggle("selected", Number(b.dataset.midi) === m));
+  updateDroneStatus();
+  if (drone.playing) drone.osc.frequency.setTargetAtTime(midiToFreq(m), audioCtx.currentTime, 0.03);
+}
+function updateDroneStatus() {
+  droneStatus.textContent = drone.midi === null ? "Ingen ton vald"
+    : `Vald ton: ${midiToName(drone.midi)} (${midiToFreq(drone.midi).toFixed(1)} Hz)${drone.playing ? " — spelar" : ""}`;
+}
+function startDrone() {
+  if (drone.midi === null) selectNote(57);
+  if (audioCtx.state === "suspended") audioCtx.resume();
+  drone.osc = audioCtx.createOscillator();
+  drone.osc.type = "sawtooth";
+  drone.osc.frequency.value = midiToFreq(drone.midi);
+  const filter = audioCtx.createBiquadFilter();
+  filter.type = "lowpass";
+  filter.frequency.value = 1200;
+  drone.gain = audioCtx.createGain();
+  drone.gain.gain.value = Number(droneVolume.value) / 100 * 0.25;
+  drone.osc.connect(filter); filter.connect(drone.gain); drone.gain.connect(audioCtx.destination);
+  drone.osc.start();
+  drone.playing = true;
+}
+function stopDrone() {
+  if (drone.osc) { drone.osc.stop(); drone.osc.disconnect(); drone.gain.disconnect(); drone.osc = null; drone.gain = null; }
+  drone.playing = false;
+}
+function toggleDrone() {
+  if (drone.playing) { stopDrone(); droneToggle.textContent = "Starta drönare"; droneToggle.classList.remove("active"); }
+  else { startDrone(); droneToggle.textContent = "Stoppa drönare"; droneToggle.classList.add("active"); }
+  document.querySelectorAll(".note-btn").forEach((b) => b.classList.toggle("playing", drone.playing && Number(b.dataset.midi) === drone.midi));
+  updateDroneStatus();
+}
+function playKick(t) {
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.type = "sine";
+  o.frequency.setValueAtTime(150, t);
+  o.frequency.exponentialRampToValueAtTime(45, t + 0.12);
+  g.gain.setValueAtTime(0.9, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
+  o.connect(g); g.connect(audioCtx.destination); o.start(t); o.stop(t + 0.3);
+}
+function playTom(t) {
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.type = "triangle";
+  o.frequency.setValueAtTime(180, t);
+  o.frequency.exponentialRampToValueAtTime(90, t + 0.08);
+  g.gain.setValueAtTime(0.3, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+  o.connect(g); g.connect(audioCtx.destination); o.start(t); o.stop(t + 0.15);
+}
+function scheduler() {
+  while (metronome.nextTime < audioCtx.currentTime + 0.1) {
+    if (metronome.currentBeat === 0) playKick(metronome.nextTime); else playTom(metronome.nextTime);
+    metronome.nextTime += 60 / metronome.bpm;
+    metronome.currentBeat = (metronome.currentBeat + 1) % metronome.beatsPerBar;
+  }
+}
+function toggleMetronome() {
+  const status = metroToggle.closest(".panel").querySelector(".status");
+  if (metronome.playing) {
+    clearInterval(metronome.timer);
+    metronome.playing = false;
+    metroToggle.textContent = "Starta metronom";
+    metroToggle.classList.remove("active");
+    status.textContent = "Metronomen är avstängd";
+  } else {
+    if (audioCtx.state === "suspended") audioCtx.resume();
+    metronome.playing = true;
+    metronome.currentBeat = 0;
+    metronome.nextTime = audioCtx.currentTime + 0.05;
+    metronome.timer = setInterval(scheduler, 25);
+    metroToggle.textContent = "Stoppa metronom";
+    metroToggle.classList.add("active");
+    status.textContent = `Metronomen spelar i ${metronome.bpm} BPM`;
+  }
+}
+droneToggle.addEventListener("click", toggleDrone);
+metroToggle.addEventListener("click", toggleMetronome);
+droneVolume.addEventListener("input", () => {
+  if (drone.gain) drone.gain.gain.setTargetAtTime(Number(droneVolume.value) / 100 * 0.25, audioCtx.currentTime, 0.02);
+});
+bpmSlider.addEventListener("input", () => {
+  metronome.bpm = Number(bpmSlider.value);
+  bpmValue.textContent = bpmSlider.value;
+  if (metronome.playing) metroToggle.closest(".panel").querySelector(".status").textContent = `Metronomen spelar i ${metronome.bpm} BPM`;
+});
+beatsPerBarSelect.addEventListener("change", () => { metronome.beatsPerBar = Number(beatsPerBarSelect.value); metronome.currentBeat = 0; });
+buildNoteGrid();
+  </script>
+</body>
+</html>
