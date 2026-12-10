@@ -34,6 +34,23 @@ h1 { font-size: 1.8rem; margin-bottom: 1.5rem; }
       <div class="controls">
         <button id="drone-toggle" class="btn btn-primary">Starta drönare</button>
         <label class="slider-label">Volym <input id="drone-volume" type="range" min="0" max="100" value="40"></label>
+        <label class="slider-label">Andra ton
+          <select id="drone-interval">
+            <option value="0">Samma ton</option>
+            <option value="3" selected>Mollters</option>
+            <option value="4">Durters</option>
+            <option value="5">Kvart</option>
+            <option value="7">Kvint</option>
+            <option value="12">Oktav</option>
+          </select>
+        </label>
+        <label class="slider-label">Vågform
+          <select id="drone-wave">
+            <option value="sine">Sinus (snällast)</option>
+            <option value="triangle" selected>Triangel</option>
+            <option value="sawtooth">Sågtand (vass)</option>
+          </select>
+        </label>
       </div>
       <p id="drone-status" class="status">Ingen ton vald</p>
     </section>
@@ -60,12 +77,14 @@ const GUITAR_LOWEST_MIDI = 40, GUITAR_HIGHEST_MIDI = 88;
 const midiToFreq = (m) => 440 * Math.pow(2, (m - 69) / 12);
 const midiToName = (m) => NOTE_NAMES[m % 12] + (Math.floor(m / 12) - 1);
 const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-const drone = { osc: null, gain: null, midi: null, playing: false };
+const drone = { oscs: [], gain: null, midi: null, interval: 3, wave: "triangle", playing: false };
 const metronome = { playing: false, bpm: 120, beatsPerBar: 4, currentBeat: 0, nextTime: 0, timer: null };
 const noteGrid = document.getElementById("note-grid");
 const droneToggle = document.getElementById("drone-toggle");
 const droneVolume = document.getElementById("drone-volume");
 const droneStatus = document.getElementById("drone-status");
+const droneInterval = document.getElementById("drone-interval");
+const droneWave = document.getElementById("drone-wave");
 const metroToggle = document.getElementById("metro-toggle");
 const bpmSlider = document.getElementById("bpm");
 const bpmValue = document.getElementById("bpm-value");
@@ -85,29 +104,45 @@ function selectNote(m) {
   drone.midi = m;
   document.querySelectorAll(".note-btn").forEach((b) => b.classList.toggle("selected", Number(b.dataset.midi) === m));
   updateDroneStatus();
-  if (drone.playing) drone.osc.frequency.setTargetAtTime(midiToFreq(m), audioCtx.currentTime, 0.03);
+  if (drone.playing) {
+    drone.oscs[0].frequency.setTargetAtTime(midiToFreq(m), audioCtx.currentTime, 0.03);
+    drone.oscs[1].frequency.setTargetAtTime(midiToFreq(m + drone.interval), audioCtx.currentTime, 0.03);
+  }
 }
 function updateDroneStatus() {
-  droneStatus.textContent = drone.midi === null ? "Ingen ton vald"
-    : `Vald ton: ${midiToName(drone.midi)} (${midiToFreq(drone.midi).toFixed(1)} Hz)${drone.playing ? " — spelar" : ""}`;
+  if (drone.midi === null) {
+    droneStatus.textContent = "Ingen ton vald";
+  } else {
+    const second = drone.interval > 0 ? ` + ${midiToName(drone.midi + drone.interval)}` : "";
+    droneStatus.textContent = `Vald ton: ${midiToName(drone.midi)}${second}${drone.playing ? " — spelar" : ""}`;
+  }
 }
 function startDrone() {
   if (drone.midi === null) selectNote(57);
   if (audioCtx.state === "suspended") audioCtx.resume();
-  drone.osc = audioCtx.createOscillator();
-  drone.osc.type = "triangle";
-  drone.osc.frequency.value = midiToFreq(drone.midi);
   const filter = audioCtx.createBiquadFilter();
   filter.type = "lowpass";
-  filter.frequency.value = 700;
+  filter.frequency.value = 500;
   drone.gain = audioCtx.createGain();
   drone.gain.gain.value = Number(droneVolume.value) / 100 * 0.25;
-  drone.osc.connect(filter); filter.connect(drone.gain); drone.gain.connect(audioCtx.destination);
-  drone.osc.start();
+  drone.oscs = [0, 1].map((i) => {
+    const osc = audioCtx.createOscillator();
+    osc.type = drone.wave;
+    osc.frequency.value = midiToFreq(drone.midi + i * drone.interval);
+    osc.connect(filter);
+    osc.start();
+    return osc;
+  });
+  filter.connect(drone.gain);
+  drone.gain.connect(audioCtx.destination);
   drone.playing = true;
 }
 function stopDrone() {
-  if (drone.osc) { drone.osc.stop(); drone.osc.disconnect(); drone.gain.disconnect(); drone.osc = null; drone.gain = null; }
+  if (drone.oscs.length) {
+    drone.oscs.forEach((osc) => { osc.stop(); osc.disconnect(); });
+    drone.oscs = [];
+  }
+  if (drone.gain) { drone.gain.disconnect(); drone.gain = null; }
   drone.playing = false;
 }
 function toggleDrone() {
@@ -164,6 +199,15 @@ droneToggle.addEventListener("click", toggleDrone);
 metroToggle.addEventListener("click", toggleMetronome);
 droneVolume.addEventListener("input", () => {
   if (drone.gain) drone.gain.gain.setTargetAtTime(Number(droneVolume.value) / 100 * 0.25, audioCtx.currentTime, 0.02);
+});
+droneInterval.addEventListener("change", () => {
+  drone.interval = Number(droneInterval.value);
+  if (drone.playing && drone.oscs[1]) drone.oscs[1].frequency.setTargetAtTime(midiToFreq(drone.midi + drone.interval), audioCtx.currentTime, 0.03);
+  updateDroneStatus();
+});
+droneWave.addEventListener("change", () => {
+  drone.wave = droneWave.value;
+  drone.oscs.forEach((osc) => { osc.type = drone.wave; });
 });
 bpmSlider.addEventListener("input", () => {
   metronome.bpm = Number(bpmSlider.value);
